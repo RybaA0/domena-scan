@@ -11,6 +11,7 @@ final class AppModel: ObservableObject {
     @Published var hasLidar = true
     @Published var tracking = "—"
     @Published var offsetCm: Float = 0
+    @Published var scaleFactor: Float = 1   // korekta skali z pomiaru kontrolnego (osobno od offsetu)
     @Published var lastResult = "—"
     @Published var running = false
 
@@ -25,7 +26,7 @@ final class AppModel: ObservableObject {
             guard let self = self else { return }
             DispatchQueue.main.async { self.connected = true }
             self.ws.send(Outgoing.hello(role: "sensor", room: self.room))
-            self.ws.send(Outgoing.sensorStatus(lidar: self.hasLidar, tracking: self.tracking, offsetCm: self.offsetCm))
+            self.ws.send(Outgoing.sensorStatus(lidar: self.hasLidar, tracking: self.tracking, offsetCm: self.offsetCm, scaleFactor: self.scaleFactor))
         }
         ws.onClose = { [weak self] in DispatchQueue.main.async { self?.connected = false; self?.peer = false } }
         ws.onMessage = { [weak self] msg in self?.route(msg) }
@@ -46,7 +47,7 @@ final class AppModel: ObservableObject {
             if (msg["role"] as? String) == "hud" { peer = (msg["connected"] as? Bool) ?? false }
         case "PING":
             ws.send(Outgoing.pong(t: (msg["t"] as? Double) ?? 0))
-        case "MEASURE", "FREEZE", "CLEAR_POINTS", "CALIBRATE_OFFSET":
+        case "MEASURE", "FREEZE", "CLEAR_POINTS", "CALIBRATE_OFFSET", "CALIBRATE_SCALE":
             onCommand?(msg)
         default:
             break

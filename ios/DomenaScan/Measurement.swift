@@ -1,26 +1,77 @@
 import ARKit
 import simd
 
-// Przelicza znormalizowany punkt obrazu (0..1, uklad landscape kamery) na punkt 3D w swiecie,
-// korzystajac z mapy glebi LiDAR i wewnetrznych parametrow kamery (intrinsics).
-// Dlugosc liczymy jako dystans euklidesowy dwoch takich punktow => odporne na orientacje.
+// Rzutowanie znormalizowanego punktu obrazu (0..1, uklad natywny landscape kamery = ten sam,
+// w ktorym strumieniujemy JPEG i w ktorym sa intrinsics oraz depthMap) na punkt 3D w swiecie.
+//
+// Kluczowa poprawka vs. wczesniej: zamiast brac PIERWSZA poprawna glebie ze spirali (co przy
+// waskiej krawedzi/uchyleniu lapie TLO za obiektem i zanizalo wynik ~30 zamiast 40 cm),
+// probkujemy OKNO wokol punktu, odrzucamy outliery po osi Z (wyciek tla) i liczymy wazona
+// srednia glebi powierzchni klikinietej. Promien rzutu bierzemy z samego klinietego piksela.
+// Dystans = pelny euklides 3D (bez rzutowania odcinka na jedna plaszczyzne) -> dziala tez dla
+// powierzchni nieplaskich, uchylonych i narozy.
 enum Measurement {
 
-    struct Hit { let world: SIMD3<Float>; let confidence: Float }
+    enum Source: String { case depth, depthWindow, raycast, none }
 
-    static func unproject(frame: ARFrame, nx: Float, ny: Float) -> Hit? {
-        guard let depth = frame.sceneDepth else { return nil }
+    struct Hit {
+        let world: SIMD3<Float>
+        let z: Float          // glebia w metrach (os optyczna)
+        let confidence: Float // 0..1
+        let source: Source
+        let spread: Float      // rozrzut glebi w oknie (m) -> wykrywanie krawedzi/nieciaglosci
+    }
+
+    private struct Sample { let x: Int; let y: Int; let d: Float; let c: UInt8 }
+
+    /// `raycast` to opcjonalny fallback (dostarcza Coordinator z ARView) uzywany gdy depth zawiedzie.
+    static func unproject(frame: ARFrame, nx: Float, ny: Float,
+                          windowRadius: Int = 6,
+                          raycast: ((Float, Float) -> SIMD3<Float>?)? = nil) -> Hit? {
+        guard let depth = frame.sceneDepth else {    // surowa sceneDepth (nie smoothed)
+            if let w = raycast?(nx, ny) { return Hit(world: w, z: 0, confidence: 0.4, source: .raycast, spread: 0) }
+            return nil
+        }
         let depthMap = depth.depthMap
         let dW = CVPixelBufferGetWidth(depthMap)
         let dH = CVPixelBufferGetHeight(depthMap)
+        let cx = Int((nx.clamped(0, 1)) * Float(dW - 1))
+        let cy = Int((ny.clamped(0, 1)) * Float(dH - 1))
 
-        let cx0 = Int((nx.clamped(0, 1)) * Float(dW - 1))
-        let cy0 = Int((ny.clamped(0, 1)) * Float(dH - 1))
+        let samples = gather(depth: depthMap, conf: depth.confidenceMap, cx: cx, cy: cy, r: windowRadius)
+        guard !samples.isEmpty else {
+            if let w = raycast?(nx, ny) { return Hit(world: w, z: 0, confidence: 0.35, source: .raycast, spread: 0) }
+            return nil
+        }
 
-        guard let s = sampleDepth(depthMap, cx: cx0, cy: cy0, maxR: 8) else { return nil }
-        let d = s.depth, px = s.x, py = s.y
+        // pula: najpierw high-confidence, potem medium, w ostatecznosci wszystko
+        let high = samples.filter { $0.c == 2 }
+        let med  = samples.filter { $0.c >= 1 }
+        let pool = !high.isEmpty ? high : (!med.isEmpty ? med : samples)
 
-        // intrinsics sa dla rozdzielczosci obrazu kamery -> skalujemy do rozdzielczosci mapy glebi
+        // baza: glebia samego klinietego piksela (jesli sensowna), inaczej mediana puli
+        let center = samples.first { $0.x == cx && $0.y == cy }
+        let baseD = (center.map { $0.c >= 1 } == true) ? center!.d : median(pool.map { $0.d })
+
+        // inliery: powierzchnia klinieta; odrzucamy wyciek tla (dalsze/blizsze skupisko)
+        let tol = Swift.max(0.03, 0.05 * baseD)        // 3 cm lub 5% glebi
+        var inliers = pool.filter { abs($0.d - baseD) <= tol }
+        if inliers.isEmpty { inliers = pool }
+
+        // wazona srednia glebi inlierow (waga = pewnosc)
+        func w(_ c: UInt8) -> Float { c == 2 ? 1.0 : (c == 1 ? 0.6 : 0.3) }
+        var sumW: Float = 0, sumD: Float = 0, sumC: Float = 0
+        for s in inliers { let ww = w(s.c); sumW += ww; sumD += ww * s.d; sumC += ww }
+        let d = sumW > 0 ? sumD / sumW : baseD
+
+        // rozrzut po wszystkich waznych probkach (krawedz/nieciaglosc)
+        let ds = samples.map { $0.d }
+        let spread = (ds.max() ?? d) - (ds.min() ?? d)
+        // pewnosc: udzial inlierow * srednia waga
+        let avgW = inliers.isEmpty ? 0.3 : sumC / Float(inliers.count)
+        let conf = Swift.min(1, Float(inliers.count) / Float(Swift.max(1, pool.count))) * avgW
+
+        // intrinsics sa dla rozdzielczosci obrazu kamery -> skalujemy do rozdzielczosci depthMap
         let imgRes = frame.camera.imageResolution
         let K = frame.camera.intrinsics
         let sx = Float(dW) / Float(imgRes.width)
@@ -28,60 +79,60 @@ enum Measurement {
         let fx = K[0][0] * sx, fy = K[1][1] * sy
         let ppx = K[2][0] * sx, ppy = K[2][1] * sy
 
-        // promien w przestrzeni obrazu (x w prawo, y w dol, z w przod) * glebia
-        let X = (Float(px) - ppx) / fx * d
-        let Y = (Float(py) - ppy) / fy * d
-        let Z = d
-        // przestrzen kamery ARKit: x w prawo, y w gore, z do tylu -> odwracamy y i z
-        let cam = SIMD4<Float>(X, -Y, -Z, 1)
-        let w = frame.camera.transform * cam
-        let world = SIMD3<Float>(w.x, w.y, w.z)
+        // promien rzutu z KLINIETEGO piksela, glebia = robust d
+        let X = (Float(cx) - ppx) / fx * d
+        let Y = (Float(cy) - ppy) / fy * d
+        // przestrzen kamery ARKit: x prawo, y gora, z do tylu -> odwracamy y i z
+        let cam = SIMD4<Float>(X, -Y, -d, 1)
+        let wv = frame.camera.transform * cam
+        let world = SIMD3<Float>(wv.x, wv.y, wv.z)
 
-        let conf = confidenceAt(depth.confidenceMap, x: px, y: py)
-        return Hit(world: world, confidence: conf)
+        let src: Source = inliers.count < pool.count ? .depthWindow : .depth
+        return Hit(world: world, z: d, confidence: conf, source: src, spread: spread)
     }
 
-    // Czyta glebie w metrach; gdy piksel pusty (0/NaN), szuka najblizszego poprawnego w okregu.
-    private static func sampleDepth(_ buf: CVPixelBuffer, cx: Int, cy: Int, maxR: Int) -> (depth: Float, x: Int, y: Int)? {
-        CVPixelBufferLockBaseAddress(buf, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(buf, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buf) else { return nil }
-        let w = CVPixelBufferGetWidth(buf), h = CVPixelBufferGetHeight(buf)
-        let stride = CVPixelBufferGetBytesPerRow(buf)
-        func at(_ x: Int, _ y: Int) -> Float {
-            if x < 0 || y < 0 || x >= w || y >= h { return 0 }
-            let row = base.advanced(by: y * stride)
-            return row.assumingMemoryBound(to: Float32.self)[x]
+    // Zbiera poprawne probki (glebia+pewnosc) w oknie r wokol (cx,cy).
+    private static func gather(depth: CVPixelBuffer, conf: CVPixelBuffer?, cx: Int, cy: Int, r: Int) -> [Sample] {
+        CVPixelBufferLockBaseAddress(depth, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(depth, .readOnly) }
+        guard let dBase = CVPixelBufferGetBaseAddress(depth) else { return [] }
+        let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
+        let dStride = CVPixelBufferGetBytesPerRow(depth)
+
+        var cBase: UnsafeMutableRawPointer?
+        var cStride = 0, cw = 0, ch = 0
+        if let conf = conf {
+            CVPixelBufferLockBaseAddress(conf, .readOnly)
+            cBase = CVPixelBufferGetBaseAddress(conf)
+            cStride = CVPixelBufferGetBytesPerRow(conf)
+            cw = CVPixelBufferGetWidth(conf); ch = CVPixelBufferGetHeight(conf)
         }
-        for r in 0...maxR {
-            if r == 0 {
-                let v = at(cx, cy); if v.isFinite && v > 0.05 && v < 8 { return (v, cx, cy) }
-                continue
-            }
-            for dy in -r...r {
-                for dx in -r...r where abs(dx) == r || abs(dy) == r {
-                    let v = at(cx + dx, cy + dy)
-                    if v.isFinite && v > 0.05 && v < 8 { return (v, cx + dx, cy + dy) }
-                }
+        defer { if let conf = conf { CVPixelBufferUnlockBaseAddress(conf, .readOnly) } }
+
+        func depthAt(_ x: Int, _ y: Int) -> Float {
+            dBase.advanced(by: y * dStride).assumingMemoryBound(to: Float32.self)[x]
+        }
+        func confAt(_ x: Int, _ y: Int) -> UInt8 {
+            guard let b = cBase, x < cw, y < ch else { return 1 }
+            return b.advanced(by: y * cStride).assumingMemoryBound(to: UInt8.self)[x]
+        }
+
+        var out: [Sample] = []
+        for dy in -r...r {
+            let y = cy + dy; if y < 0 || y >= h { continue }
+            for dx in -r...r {
+                let x = cx + dx; if x < 0 || x >= w { continue }
+                let v = depthAt(x, y)
+                if v.isFinite && v > 0.08 && v < 6 { out.append(Sample(x: x, y: y, d: v, c: confAt(x, y))) }
             }
         }
-        return nil
+        return out
     }
 
-    private static func confidenceAt(_ map: CVPixelBuffer?, x: Int, y: Int) -> Float {
-        guard let map = map else { return 0.7 }
-        CVPixelBufferLockBaseAddress(map, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(map) else { return 0.7 }
-        let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map)
-        guard x >= 0, y >= 0, x < w, y < h else { return 0.5 }
-        let stride = CVPixelBufferGetBytesPerRow(map)
-        let level = base.advanced(by: y * stride).assumingMemoryBound(to: UInt8.self)[x]
-        switch level { // ARConfidenceLevel: 0 low, 1 medium, 2 high
-        case 2: return 1.0
-        case 1: return 0.66
-        default: return 0.34
-        }
+    private static func median(_ a: [Float]) -> Float {
+        guard !a.isEmpty else { return 0 }
+        let s = a.sorted(); let n = s.count
+        return n % 2 == 1 ? s[n/2] : (s[n/2 - 1] + s[n/2]) / 2
     }
 }
 

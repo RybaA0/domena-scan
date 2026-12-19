@@ -17,7 +17,7 @@ struct ARMeasureView: UIViewRepresentable {
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             cfg.frameSemantics.insert(.sceneDepth)
         }
-        cfg.planeDetection = []
+        cfg.planeDetection = [.horizontal, .vertical]   // dla fallbacku raycast (estimated/existing plane)
         arView.session.delegate = context.coordinator
         arView.session.run(cfg)
         context.coordinator.arView = arView
@@ -72,7 +72,9 @@ struct ARMeasureView: UIViewRepresentable {
                 clearVisualization()
             case "CALIBRATE_OFFSET":
                 model.offsetCm = Float((msg["offsetCm"] as? Double) ?? 0)
-                model.ws.send(Outgoing.sensorStatus(lidar: model.hasLidar, tracking: model.tracking, offsetCm: model.offsetCm))
+                model.ws.send(Outgoing.sensorStatus(lidar: model.hasLidar, tracking: model.tracking, offsetCm: model.offsetCm, scaleFactor: model.scaleFactor))
+            case "CALIBRATE_SCALE":
+                calibrateScale(msg)
             case "MEASURE":
                 measure(msg)
             default: break
@@ -89,55 +91,126 @@ struct ARMeasureView: UIViewRepresentable {
             }
         }
 
+        // Rzutuje liste klikinietych punktow (>=2) na 3D. Dlugosc = suma odcinkow euklidesowych 3D
+        // (obsluguje lamana/luk oraz powierzchnie nieplaskie). Klasyfikuje geometrie i loguje debug.
         private func measure(_ msg: [String: Any]) {
             let side = (msg["side"] as? String) ?? "left"
             let requestId = (msg["requestId"] as? String) ?? ""
-            guard let pts = msg["points"] as? [[String: Any]], pts.count == 2,
+            guard let ptsRaw = msg["points"] as? [[String: Any]], ptsRaw.count >= 2,
                   let frame = frozenFrame ?? latest else {
                 model.ws.send(Outgoing.measureResult(requestId: requestId, side: side, ok: false, lengthCm: 0, confidence: 0, points: [], error: "brak klatki/punktow"))
                 return
             }
-            func norm(_ i: Int) -> (Float, Float) {
-                let x = Float((pts[i]["x"] as? Double) ?? 0)
-                let y = Float((pts[i]["y"] as? Double) ?? 0)
-                return (x, y)
+            let rc: (Float, Float) -> SIMD3<Float>? = { [weak self] x, y in self?.raycastWorld(nx: x, ny: y) }
+            var hits: [Measurement.Hit] = []
+            for p in ptsRaw {
+                let nx = Float((p["x"] as? Double) ?? 0), ny = Float((p["y"] as? Double) ?? 0)
+                guard let h = Measurement.unproject(frame: frame, nx: nx, ny: ny, raycast: rc) else {
+                    model.ws.send(Outgoing.measureResult(requestId: requestId, side: side, ok: false, lengthCm: 0, confidence: 0, points: [], error: "brak trafienia w powierzchnie (gladka/odblaskowa/krawedz?)"))
+                    return
+                }
+                hits.append(h)
             }
-            let (ax, ay) = norm(0); let (bx, by) = norm(1)
-            guard let hA = Measurement.unproject(frame: frame, nx: ax, ny: ay),
-                  let hB = Measurement.unproject(frame: frame, nx: bx, ny: by) else {
-                model.ws.send(Outgoing.measureResult(requestId: requestId, side: side, ok: false, lengthCm: 0, confidence: 0, points: [], error: "brak trafienia w powierzchnie (gladka/odblaskowa?)"))
-                return
+
+            var meters: Float = 0
+            for i in 1..<hits.count { meters += simd_distance(hits[i-1].world, hits[i].world) }
+            let lengthCm = meters * 100 * model.scaleFactor + model.offsetCm
+
+            let zs = hits.map { $0.z }
+            let deltaZ = (zs.max() ?? 0) - (zs.min() ?? 0)
+            let maxSpread = hits.map { $0.spread }.max() ?? 0
+            let usedRaycast = hits.contains { $0.source == .raycast }
+            let geometryMode: String
+            var warning: String? = nil
+            if usedRaycast { geometryMode = "fallback_mesh"; warning = "czesc punktow z fallbacku (plaszczyzna/mesh)" }
+            else if maxSpread > 0.08 { geometryMode = "hinged_edge"; warning = "krawedz/nieciaglosc glebi - mozliwe zasloniecie tla" }
+            else if deltaZ > 0.05 { geometryMode = "non_planar" }
+            else { geometryMode = "planar" }
+
+            let conf = hits.map { $0.confidence }.min() ?? 0
+            let sources = hits.map { $0.source.rawValue }
+
+            for (i, h) in hits.enumerated() {
+                print(String(format: "[MEASURE] P%d world=(%.3f,%.3f,%.3f) z=%.3f conf=%.2f src=%@ spread=%.3f",
+                             i, h.world.x, h.world.y, h.world.z, h.z, h.confidence, h.source.rawValue, h.spread))
             }
-            let meters = simd_distance(hA.world, hB.world)
-            let lengthCm = meters * 100 + model.offsetCm
-            let conf = min(hA.confidence, hB.confidence)
+            print(String(format: "[MEASURE] %@ len=%.1fcm deltaZ=%.3f mode=%@ scale=%.3f off=%.1f conf=%.2f",
+                         side, lengthCm, deltaZ, geometryMode, model.scaleFactor, model.offsetCm, conf))
+
             DispatchQueue.main.async {
-                self.model.lastResult = "\(side): \(String(format: "%.1f", lengthCm)) cm"
-                self.visualize(a: hA.world, b: hB.world)
+                self.model.lastResult = String(format: "%@: %.1f cm [%@]", side, lengthCm, geometryMode)
+                self.visualizePath(hits.map { $0.world })
             }
             model.ws.send(Outgoing.measureResult(requestId: requestId, side: side, ok: true,
                                                  lengthCm: lengthCm, confidence: conf,
-                                                 points: [hA.world, hB.world]))
+                                                 points: hits.map { $0.world },
+                                                 geometryMode: geometryMode, deltaZ: deltaZ,
+                                                 sources: sources, warning: warning))
         }
 
-        // MARK: wizualizacja odcinka w AR
-        private func visualize(a: SIMD3<Float>, b: SIMD3<Float>) {
+        // Pomiar kontrolny: odcinek o znanej dlugosci -> wspolczynnik korekty skali (osobno od offsetu).
+        private func calibrateScale(_ msg: [String: Any]) {
+            guard let pts = msg["points"] as? [[String: Any]], pts.count >= 2,
+                  let known = (msg["knownCm"] as? Double), known > 0,
+                  let frame = frozenFrame ?? latest else { return }
+            let rc: (Float, Float) -> SIMD3<Float>? = { [weak self] x, y in self?.raycastWorld(nx: x, ny: y) }
+            var hits: [Measurement.Hit] = []
+            for p in pts {
+                let nx = Float((p["x"] as? Double) ?? 0), ny = Float((p["y"] as? Double) ?? 0)
+                guard let h = Measurement.unproject(frame: frame, nx: nx, ny: ny, raycast: rc) else { return }
+                hits.append(h)
+            }
+            var meters: Float = 0
+            for i in 1..<hits.count { meters += simd_distance(hits[i-1].world, hits[i].world) }
+            let measuredCm = meters * 100
+            guard measuredCm > 1 else { return }
+            let factor = Float(known) / measuredCm
+            print(String(format: "[CALIBRATE_SCALE] known=%.1f measured=%.1f factor=%.3f", known, measuredCm, factor))
+            DispatchQueue.main.async {
+                self.model.scaleFactor = factor
+                self.model.lastResult = String(format: "skala x%.3f", factor)
+            }
+            model.ws.send(Outgoing.sensorStatus(lidar: model.hasLidar, tracking: model.tracking, offsetCm: model.offsetCm, scaleFactor: factor))
+        }
+
+        // Fallback 3D: raycast po plaszczyznie/meshu LiDAR, gdy depth zawiedzie (krawedz/odblysk).
+        // Mapowanie znormalizowanych wsp. obrazu -> wsp. widoku ARView przez displayTransform (przyblizone).
+        private func raycastWorld(nx: Float, ny: Float) -> SIMD3<Float>? {
+            guard let arView = arView, let frame = frozenFrame ?? latest else { return nil }
+            let vp = arView.bounds.size
+            guard vp.width > 1, vp.height > 1 else { return nil }
+            let orient = arView.window?.windowScene?.interfaceOrientation ?? .portrait
+            let t = frame.displayTransform(for: orient, viewportSize: vp)
+            let imgPt = CGPoint(x: CGFloat(nx.clamped(0, 1)), y: CGFloat(ny.clamped(0, 1)))
+            let viewNorm = imgPt.applying(t)
+            let viewPt = CGPoint(x: viewNorm.x * vp.width, y: viewNorm.y * vp.height)
+            let r = arView.raycast(from: viewPt, allowing: .existingPlaneGeometry, alignment: .any).first
+                ?? arView.raycast(from: viewPt, allowing: .estimatedPlane, alignment: .any).first
+            guard let hit = r else { return nil }
+            let c = hit.worldTransform.columns.3
+            return SIMD3<Float>(c.x, c.y, c.z)
+        }
+
+        // MARK: wizualizacja lamanej w AR (kulki + odcinki miedzy kolejnymi punktami)
+        private func visualizePath(_ pts: [SIMD3<Float>]) {
             clearVisualization()
-            guard let arView = arView else { return }
+            guard let arView = arView, pts.count >= 2 else { return }
             let anchor = AnchorEntity(world: .zero)
             let mat = SimpleMaterial(color: .systemBlue, isMetallic: false)
-            for p in [a, b] {
+            for p in pts {
                 let s = ModelEntity(mesh: .generateSphere(radius: 0.012), materials: [mat])
                 s.position = p
                 anchor.addChild(s)
             }
-            let dir = b - a
-            let len = simd_length(dir)
-            if len > 1e-4 {
-                let box = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(len, 0.004, 0.004)), materials: [mat])
-                box.position = (a + b) / 2
-                box.orientation = simd_quatf(from: SIMD3<Float>(1, 0, 0), to: dir / len)
-                anchor.addChild(box)
+            for i in 1..<pts.count {
+                let a = pts[i-1], b = pts[i]
+                let dir = b - a, len = simd_length(dir)
+                if len > 1e-4 {
+                    let box = ModelEntity(mesh: .generateBox(size: SIMD3<Float>(len, 0.004, 0.004)), materials: [mat])
+                    box.position = (a + b) / 2
+                    box.orientation = simd_quatf(from: SIMD3<Float>(1, 0, 0), to: dir / len)
+                    anchor.addChild(box)
+                }
             }
             arView.scene.addAnchor(anchor)
             measureAnchor = anchor

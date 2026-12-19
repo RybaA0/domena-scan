@@ -16,17 +16,22 @@ enum Outgoing {
     }
     static func measureResult(requestId: String, side: String, ok: Bool,
                               lengthCm: Float, confidence: Float,
-                              points: [SIMD3<Float>], error: String? = nil) -> [String: Any] {
+                              points: [SIMD3<Float>], error: String? = nil,
+                              geometryMode: String = "planar", deltaZ: Float = 0,
+                              sources: [String] = [], warning: String? = nil) -> [String: Any] {
         var m: [String: Any] = [
             "type": "MEASURE_RESULT", "requestId": requestId, "side": side, "ok": ok,
             "lengthCm": Double(lengthCm), "confidence": Double(confidence),
+            "geometryMode": geometryMode, "deltaZ": Double(deltaZ), "sources": sources,
             "points": points.map { ["x": Double($0.x), "y": Double($0.y), "z": Double($0.z)] }
         ]
         if let e = error { m["error"] = e }
+        if let w = warning { m["warning"] = w }
         return m
     }
-    static func sensorStatus(lidar: Bool, tracking: String, offsetCm: Float) -> [String: Any] {
-        ["type": "SENSOR_STATUS", "lidar": lidar, "tracking": tracking, "offsetCm": Double(offsetCm)]
+    static func sensorStatus(lidar: Bool, tracking: String, offsetCm: Float, scaleFactor: Float = 1) -> [String: Any] {
+        ["type": "SENSOR_STATUS", "lidar": lidar, "tracking": tracking,
+         "offsetCm": Double(offsetCm), "scaleFactor": Double(scaleFactor)]
     }
     static func pong(t: Double) -> [String: Any] { ["type": "PONG", "t": t] }
     static func ping(t: Double) -> [String: Any] { ["type": "PING", "t": t] }
