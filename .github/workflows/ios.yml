@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -56,3 +59,15 @@ jobs:
           name: DomenaScan-unsigned-ipa
           path: ios/DomenaScan-unsigned.ipa
           if-no-files-found: warn
+
+      - name: Opublikuj .ipa w Release (tag „latest")
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Domena Scan (niepodpisany .ipa)
+          body: |
+            Niepodpisany build iOS (SDK urządzenia, bez podpisu).
+            Instalacja przez AltStore / Sideloadly (re-podpis własnym Apple ID) albo build z podpisem w Xcode.
+            Zbudowano automatycznie z commita ${{ github.sha }}.
+          files: ios/DomenaScan-unsigned.ipa
+          fail_on_unmatched_files: true
