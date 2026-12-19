@@ -2,8 +2,9 @@ import SwiftUI
 import ARKit
 
 final class AppModel: ObservableObject {
-    @Published var host: String = "192.168.0.100"
-    @Published var portText: String = "8080"
+    // Domyslnie serwer w chmurze (ten sam, co tablet na domena.kingops.eu).
+    // Dla sieci lokalnej mozna wpisac np. ws://192.168.0.100:8080/ws
+    @Published var serverURL: String = "wss://domena.kingops.eu/ws"
     @Published var room: String = "default"
     @Published var connected = false
     @Published var peer = false
@@ -19,7 +20,6 @@ final class AppModel: ObservableObject {
     static var deviceHasLidar: Bool { ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) }
 
     func start() {
-        guard let port = Int(portText) else { return }
         running = true
         ws.onOpen = { [weak self] in
             guard let self = self else { return }
@@ -29,7 +29,7 @@ final class AppModel: ObservableObject {
         }
         ws.onClose = { [weak self] in DispatchQueue.main.async { self?.connected = false; self?.peer = false } }
         ws.onMessage = { [weak self] msg in self?.route(msg) }
-        ws.connect(host: host, port: port)
+        ws.connect(urlString: serverURL)
     }
 
     func stop() {

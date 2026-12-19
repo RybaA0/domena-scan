@@ -1,11 +1,13 @@
 import Foundation
 
-// Prosty klient WebSocket na URLSessionWebSocketTask. Automatyczne wznawianie polaczenia.
-final class WSClient: NSObject {
+// Klient WebSocket na URLSessionWebSocketTask z prawdziwymi callbackami open/close
+// (delegate), zeby status "Serwer" odzwierciedlal faktyczne polaczenie. Auto-wznawianie.
+final class WSClient: NSObject, URLSessionWebSocketDelegate {
     private var task: URLSessionWebSocketTask?
     private var session: URLSession!
     private(set) var url: URL?
     private var alive = false
+    private var reconnecting = false
 
     var onOpen: (() -> Void)?
     var onClose: (() -> Void)?
@@ -13,14 +15,21 @@ final class WSClient: NSObject {
 
     override init() {
         super.init()
-        session = URLSession(configuration: .default)
+        session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
     }
 
-    func connect(host: String, port: Int) {
-        guard let u = URL(string: "ws://\(host):\(port)/ws") else { return }
+    // Pelny adres, np. "wss://domena.kingops.eu/ws" albo "ws://192.168.0.100:8080/ws".
+    func connect(urlString: String) {
+        let s = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let u = URL(string: s) else { return }
         url = u
         alive = true
         open()
+    }
+
+    // Zgodnosc wsteczna (host + port => ws://).
+    func connect(host: String, port: Int) {
+        connect(urlString: "ws://\(host):\(port)/ws")
     }
 
     private func open() {
@@ -28,7 +37,6 @@ final class WSClient: NSObject {
         let t = session.webSocketTask(with: u)
         task = t
         t.resume()
-        onOpen?()
         receive()
     }
 
@@ -65,9 +73,21 @@ final class WSClient: NSObject {
     }
 
     private func retry() {
-        guard alive else { return }
+        guard alive, !reconnecting else { return }
+        reconnecting = true
         onClose?()
         task = nil
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.open() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.reconnecting = false
+            self?.open()
+        }
+    }
+
+    // MARK: - URLSessionWebSocketDelegate (prawdziwy stan polaczenia)
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
+        onOpen?()
+    }
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        retry()
     }
 }

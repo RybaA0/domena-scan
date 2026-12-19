@@ -32,8 +32,13 @@
           <label style="flex:1;color:var(--dim);font-size:12px">szer. cm<input id="refW" type="number" step="0.1" value="21.0" style="width:100%;background:#000;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:4px" /></label>
           <label style="flex:1;color:var(--dim);font-size:12px">wys. cm<input id="refH" type="number" step="0.1" value="29.7" style="width:100%;background:#000;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:4px" /></label>
         </div>
-        <button id="setRef" class="btn measure">Ustaw wzorzec (kliknij 4 rogi)</button>
-        <div id="refState" class="label" style="text-transform:none;color:var(--dim)">Wzorzec nieustawiony.</div>
+        <button id="setRef" class="btn measure">Ustaw wzorzec A4 (4 rogi)</button>
+        <div class="label" style="text-transform:none;color:var(--dim);text-align:center">— albo prościej —</div>
+        <div class="btns">
+          <label style="flex:1;color:var(--dim);font-size:12px">znana długość cm<input id="calCm" type="number" step="0.1" value="50" style="width:100%;background:#000;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:4px" /></label>
+          <button id="cal2" class="btn measure" style="flex:1">Kalibruj 2 pkt</button>
+        </div>
+        <div id="refState" class="label" style="text-transform:none;color:var(--dim)">Brak kalibracji.</div>
       </div>
 
       <div class="group">
@@ -46,7 +51,9 @@
         <div class="btns">
           <button id="freeze" class="btn toggle">Zamroź</button>
           <button id="reset" class="btn ghost">Reset punktów</button>
+          <button id="resetView" class="btn ghost">Widok 1:1</button>
         </div>
+        <div id="steps" class="label" style="text-transform:none;color:var(--dim)">Krok 1: wzorzec 0/4 · Krok 2: punkty 0/2</div>
       </div>
 
       <div class="group">
@@ -65,6 +72,6 @@
     </aside>
   </main>
 
-  <script type="module" src="/web.js"></script>
+  <script type="module" src="/web.js?v=3"></script>
 </body>
 </html>

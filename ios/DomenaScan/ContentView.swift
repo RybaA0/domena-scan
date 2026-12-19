@@ -56,9 +56,10 @@ struct ContentView: View {
             }
 
             VStack(spacing: 12) {
-                field("IP serwera", text: $model.host, keyboard: .numbersAndPunctuation)
-                field("Port", text: $model.portText, keyboard: .numberPad)
+                field("Serwer", text: $model.serverURL, keyboard: .URL)
                 field("Pokój", text: $model.room, keyboard: .default)
+                Text("Domyślnie chmura (wss://domena.kingops.eu/ws). Tablet musi mieć ten sam „pokój”.")
+                    .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }.frame(maxWidth: 320)
 
             Button {

@@ -35,6 +35,8 @@ input{font:inherit;color:inherit}
 .btn.measure:hover{background:#222733}
 .btn.toggle.on{background:var(--accent);border-color:var(--accent);color:#061021;font-weight:600}
 .btn.ghost{background:transparent;color:var(--dim)}
+.btn.off{opacity:.35}
+.btn.measure.on{background:var(--accent);border-color:var(--accent);color:#061021;font-weight:600}
 #offset{width:96px;background:#000;border:1px solid var(--line);border-radius:10px;padding:10px}
 
 .cards{display:flex;flex-direction:column;gap:8px}

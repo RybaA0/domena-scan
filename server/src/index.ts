@@ -29,7 +29,10 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse) {
   if (!filePath.startsWith(PUBLIC_DIR)) { res.writeHead(403).end("forbidden"); return; }
   fs.readFile(filePath, (err, data) => {
     if (err) { res.writeHead(404).end("not found"); return; }
-    res.writeHead(200, { "content-type": MIME[path.extname(filePath)] ?? "application/octet-stream" });
+    res.writeHead(200, {
+      "content-type": MIME[path.extname(filePath)] ?? "application/octet-stream",
+      "cache-control": "no-store, no-cache, must-revalidate",
+    });
     res.end(data);
   });
 }
