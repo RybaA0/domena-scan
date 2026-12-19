@@ -1,0 +1,57 @@
+name: iOS build
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Zainstaluj XcodeGen
+        run: brew install xcodegen
+
+      - name: Wygeneruj projekt Xcode
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Weryfikacja kompilacji (symulator, bez podpisu)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project DomenaScan.xcodeproj \
+            -scheme DomenaScan \
+            -sdk iphonesimulator \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Zbuduj niepodpisany .ipa (urządzenie, do sideloadu)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project DomenaScan.xcodeproj \
+            -scheme DomenaScan \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+          APP=$(find dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "App: $APP"
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qr DomenaScan-unsigned.ipa Payload
+
+      - name: Wyślij artefakt (niepodpisany .ipa)
+        uses: actions/upload-artifact@v4
+        with:
+          name: DomenaScan-unsigned-ipa
+          path: ios/DomenaScan-unsigned.ipa
+          if-no-files-found: warn

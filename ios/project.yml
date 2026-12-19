@@ -1,0 +1,35 @@
+# Konfiguracja XcodeGen: generuje DomenaScan.xcodeproj (uzywane przez GitHub Actions i lokalnie).
+# Lokalnie: brew install xcodegen && cd ios && xcodegen generate && open DomenaScan.xcodeproj
+name: DomenaScan
+options:
+  bundleIdPrefix: eu.kingops
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    DEVELOPMENT_TEAM: ""
+targets:
+  DomenaScan:
+    type: application
+    platform: iOS
+    sources:
+      - path: DomenaScan
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: DomenaScan/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: eu.kingops.domenascan
+        PRODUCT_NAME: DomenaScan
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_STYLE: Automatic
+schemes:
+  DomenaScan:
+    build:
+      targets:
+        DomenaScan: all
+    run:
+      config: Debug

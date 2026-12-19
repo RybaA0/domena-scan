@@ -1,0 +1,55 @@
+import SwiftUI
+import ARKit
+
+final class AppModel: ObservableObject {
+    @Published var host: String = "192.168.0.100"
+    @Published var portText: String = "8080"
+    @Published var room: String = "default"
+    @Published var connected = false
+    @Published var peer = false
+    @Published var hasLidar = true
+    @Published var tracking = "—"
+    @Published var offsetCm: Float = 0
+    @Published var lastResult = "—"
+    @Published var running = false
+
+    let ws = WSClient()
+    var onCommand: (([String: Any]) -> Void)?
+
+    static var deviceHasLidar: Bool { ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) }
+
+    func start() {
+        guard let port = Int(portText) else { return }
+        running = true
+        ws.onOpen = { [weak self] in
+            guard let self = self else { return }
+            DispatchQueue.main.async { self.connected = true }
+            self.ws.send(Outgoing.hello(role: "sensor", room: self.room))
+            self.ws.send(Outgoing.sensorStatus(lidar: self.hasLidar, tracking: self.tracking, offsetCm: self.offsetCm))
+        }
+        ws.onClose = { [weak self] in DispatchQueue.main.async { self?.connected = false; self?.peer = false } }
+        ws.onMessage = { [weak self] msg in self?.route(msg) }
+        ws.connect(host: host, port: port)
+    }
+
+    func stop() {
+        running = false
+        ws.disconnect()
+        connected = false
+        peer = false
+    }
+
+    private func route(_ msg: [String: Any]) {
+        guard let type = msg["type"] as? String else { return }
+        switch type {
+        case "PEER":
+            if (msg["role"] as? String) == "hud" { peer = (msg["connected"] as? Bool) ?? false }
+        case "PING":
+            ws.send(Outgoing.pong(t: (msg["t"] as? Double) ?? 0))
+        case "MEASURE", "FREEZE", "CLEAR_POINTS", "CALIBRATE_OFFSET":
+            onCommand?(msg)
+        default:
+            break
+        }
+    }
+}

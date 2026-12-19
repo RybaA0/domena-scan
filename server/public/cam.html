@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a0b" />
+  <title>Domena Scan — kamera</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    .cam{height:100%;display:flex;flex-direction:column}
+    .cam video{flex:1;width:100%;object-fit:cover;background:#000}
+    .cambar{display:flex;align-items:center;gap:12px;padding:12px 16px;background:var(--panel);border-top:1px solid var(--line)}
+    .cambar .msg{flex:1;font-size:13px;color:var(--dim)}
+    .cambar input{width:90px;background:#000;border:1px solid var(--line);border-radius:8px;padding:6px 8px}
+  </style>
+</head>
+<body>
+  <div class="cam">
+    <video id="v" playsinline autoplay muted></video>
+    <div class="cambar">
+      <span id="dot" class="dot">serwer</span>
+      <span id="msg" class="msg">Naciśnij „Start kamery".</span>
+      <label class="room">pokój <input id="room" value="default" /></label>
+      <button id="start" class="btn">Start kamery</button>
+    </div>
+  </div>
+  <canvas id="c" hidden></canvas>
+  <script type="module" src="/cam.js"></script>
+</body>
+</html>

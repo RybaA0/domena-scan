@@ -1,0 +1,10 @@
+{
+  "name": "Domena Scan HUD",
+  "short_name": "Domena Scan",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#0a0a0b",
+  "theme_color": "#0a0a0b",
+  "icons": []
+}

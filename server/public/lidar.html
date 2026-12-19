@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0a0b" />
+  <link rel="manifest" href="/app.webmanifest" />
+  <title>Domena Scan HUD</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">DOMENA&nbsp;SCAN</div>
+    <div class="status">
+      <span id="dotWs" class="dot">serwer</span>
+      <span id="dotSensor" class="dot">iPhone</span>
+      <span id="lat" class="lat">— ms</span>
+      <label class="room">pokój <input id="room" value="default" autocomplete="off" /></label>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="viewport">
+      <canvas id="view" width="1280" height="720"></canvas>
+      <div id="hint" class="hint">Kliknij dwa punkty na obrazie (A i B), potem wybierz bok do pomiaru.</div>
+    </section>
+
+    <aside class="panel">
+      <div class="group">
+        <div class="label">Pomiar</div>
+        <div class="btns">
+          <button class="btn measure" data-side="left">Zmierz lewy bok</button>
+          <button class="btn measure" data-side="right">Prawy bok</button>
+          <button class="btn measure" data-side="top">Góra</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="btns">
+          <button id="freeze" class="btn toggle">Zamroź</button>
+          <button id="reset" class="btn ghost">Reset punktów</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="label">Kalibracja offsetu (cm)</div>
+        <div class="btns">
+          <input id="offset" type="number" step="0.1" value="0.0" />
+          <button id="calib" class="btn ghost">Ustaw</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="label">Wyniki</div>
+        <div id="cards" class="cards">
+          <div class="card" data-side="left"><span class="side">Lewy</span><span class="val">—</span></div>
+          <div class="card" data-side="right"><span class="side">Prawy</span><span class="val">—</span></div>
+          <div class="card" data-side="top"><span class="side">Góra</span><span class="val">—</span></div>
+        </div>
+      </div>
+
+      <div class="group grow">
+        <div class="label">Historia</div>
+        <ul id="history" class="history"></ul>
+      </div>
+    </aside>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
